@@ -29,20 +29,24 @@ import {
 } from './utils/shiftEngine';
 
 type TabKey = 'schedule' | 'leave' | 'admin';
-type SubOverrideMode = 'auto' | 'y1_user' | 'temp_t';
+type SubOverrideMode = 'auto' | 'y1_y2_user' | 'y1_as_e' | 'temp_t' | 'admin_force';
 type ExportPeriodMode = 'month' | 'quarter';
 type DayWorkSelectionValue = LeaveType | 'Y1' | 'Y2' | 'LEAVE_OFF';
 
 const SHIFT_BADGE: Record<string, string> = {
   E: 'bg-sky-100 text-sky-800 border-sky-200',
-  N: 'bg-indigo-100 text-indigo-800 border-indigo-200',
-  W: 'bg-purple-100 text-purple-800 border-purple-200',
+  N: 'bg-sky-100 text-sky-800 border-sky-200',
+  W: 'bg-sky-100 text-sky-800 border-sky-200',
   Y1: 'bg-emerald-100 text-emerald-800 border-emerald-200',
   Y2: 'bg-teal-100 text-teal-800 border-teal-200',
   T: 'bg-orange-100 text-orange-800 border-orange-200',
   휴: 'bg-rose-100 text-rose-800 border-rose-200',
   OFF: 'bg-rose-100 text-rose-800 border-rose-200',
 };
+
+function getShiftTextSizeClass(code: string, defaultClass = 'text-[11px]'): string {
+  return code === 'E' ? 'text-[13.2px] leading-none' : defaultClass;
+}
 
 // 화면 표출 전용 순서 (교대근무 cycle_order 계산과는 분리)
 const DISPLAY_NAME_ORDER = ['김선국', '하도경', '한승열', '지영석', '민동철'];
@@ -74,7 +78,7 @@ function formatShiftCode(code?: string | null): string {
   return code;
 }
 
-// 해당일 근무 상태 표기 ('휴' -> '휴가', 실제 대근불가 지정된 Y1/Y2만 'Y1 대근불가'/'Y2 대근불가', 그 외 Y1/Y2는 그대로)
+// 해당일 근무 상태 표기
 function formatDayWorkStatusLabel(
   code?: string | null,
   blockedShifts: BlockedOffShift[] = []
@@ -174,10 +178,12 @@ export default function App() {
   // 엑셀 내보내기 기간 모드 (한달 / 분기별)
   const [exportMode, setExportMode] = useState<ExportPeriodMode>('month');
 
-  // 로그인 개인용 휴가 신청 상태 + Y2 예외처리 상태
+  // 로그인 개인용 휴가 신청 상태 + 예외처리 상태
   const [leaveDate, setLeaveDate] = useState<string>(todayStr);
   const [leaveSelection, setLeaveSelection] = useState<DayWorkSelectionValue>('E');
   const [subOverrideMode, setSubOverrideMode] = useState<SubOverrideMode>('auto');
+  const [myOverrideUserId, setMyOverrideUserId] = useState<string>('');
+  const [myY1AsEUserId, setMyY1AsEUserId] = useState<string>('');
   const [submittingLeave, setSubmittingLeave] = useState(false);
 
   // 로그인 개인용 대근 불가(Y1, Y2) 지정 상태
@@ -190,37 +196,64 @@ export default function App() {
   const [genStartDate, setGenStartDate] = useState<string>(todayStr);
   const [generating, setGenerating] = useState(false);
 
-  // 관리자용 통합 휴가·대근 입력 상태 (전체 근무자 대상)
+  // 관리자용 통합 휴가·대근 입력 상태 (전체 APC 근무자 대상)
   const [manualLeaveUserId, setManualLeaveUserId] = useState<string>('');
   const [manualLeaveDate, setManualLeaveDate] = useState<string>('2026-12-16');
   const [manualSelection, setManualSelection] = useState<DayWorkSelectionValue>('E');
   const [manualOverrideMode, setManualOverrideMode] = useState<SubOverrideMode>('auto');
+  const [manualForceSub1Id, setManualForceSub1Id] = useState<string>('');
+  const [manualForceSub2Id, setManualForceSub2Id] = useState<string>('');
   const [manualBlockShift, setManualBlockShift] = useState<BlockedOffShift>('Y2');
   const [manualBlockReason, setManualBlockReason] = useState('');
   const [manualBlockErrorMsg, setManualBlockErrorMsg] = useState<string | null>(null);
+  const [manualForceBlockConfirmed, setManualForceBlockConfirmed] = useState(false);
   const [submittingManualLeave, setSubmittingManualLeave] = useState(false);
 
   const profileMap = useMemo(() => new Map(profiles.map((p) => [p.id, p])), [profiles]);
   const me = currentUserId ? profileMap.get(currentUserId) ?? null : null;
 
-  // 화면 표출용 근무자 목록 (김선국, 하도경, 한승열, 지영석, 민동철 순)
+  // 권한 및 대상자 구분
+  const isAdmin = me?.role === 'admin';
+  const isApcWorker = me?.work_area === 'APC' && me?.cycle_order != null;
+  const isViewer = me?.role === 'member' && !isApcWorker;
+
+  // APC 실제 근무자 5명만 필터링 (work_area === 'APC' && cycle_order 1~5)
   const displayOrderedProfiles = useMemo(() => {
-    return [...profiles].sort((a, b) => {
-      const ra = getDisplayOrderRank(a.name);
-      const rb = getDisplayOrderRank(b.name);
-      if (ra !== rb) return ra - rb;
-      return (a.cycle_order ?? 99) - (b.cycle_order ?? 99);
-    });
+    return profiles
+      .filter(
+        (p) =>
+          p.work_area === 'APC' &&
+          p.cycle_order != null &&
+          p.cycle_order >= 1 &&
+          p.cycle_order <= 5
+      )
+      .sort((a, b) => {
+        const ra = getDisplayOrderRank(a.name);
+        const rb = getDisplayOrderRank(b.name);
+        if (ra !== rb) return ra - rb;
+        return (a.cycle_order ?? 99) - (b.cycle_order ?? 99);
+      });
   }, [profiles]);
 
-  // onlyMyShift가 켜져 있으면 내 프로필만, 아니면 화면 표출 순서 5명
+  useEffect(() => {
+    if (isViewer && activeTab !== 'schedule') {
+      setActiveTab('schedule');
+    }
+    if (!isAdmin && activeTab === 'admin') {
+      setActiveTab('schedule');
+    }
+    if (!isApcWorker && onlyMyShift) {
+      setOnlyMyShift(false);
+    }
+  }, [isViewer, isAdmin, isApcWorker, activeTab, onlyMyShift]);
+
   const visibleProfiles = useMemo(() => {
-    if (onlyMyShift && currentUserId) {
+    if (onlyMyShift && isApcWorker && currentUserId) {
       const mine = profileMap.get(currentUserId);
       return mine ? [mine] : [];
     }
     return displayOrderedProfiles;
-  }, [displayOrderedProfiles, onlyMyShift, currentUserId, profileMap]);
+  }, [displayOrderedProfiles, onlyMyShift, isApcWorker, currentUserId, profileMap]);
 
   useEffect(() => {
     if (selectedDate && selectedDate.length >= 7) {
@@ -241,7 +274,6 @@ export default function App() {
     setSelectedDate(`${nextMonth}-01`);
   };
 
-  // schedules를 빠르게 찾기 위한 맵 (`${work_date}__${user_id}`)
   const scheduleMap = useMemo(() => {
     const map = new Map<string, ScheduleRow>();
     for (const s of schedules) {
@@ -250,7 +282,6 @@ export default function App() {
     return map;
   }, [schedules]);
 
-  // 대근 불가(Y1, Y2) 조회 맵 (`${work_date}__${user_id}` -> BlockedOffShift[])
   const unavailableMap = useMemo(() => {
     const map = new Map<string, BlockedOffShift[]>();
     for (const u of unavailableSubs) {
@@ -291,7 +322,6 @@ export default function App() {
     return unavailableMap.get(`${dateStr}__${userId}`) ?? [];
   }
 
-  // 해당 근무자의 날짜/익일 근무를 보고 추천 휴가 구분('E' 또는 'NW') 또는 'LEAVE_OFF' / 'Y1' / 'Y2' 반환
   function resolveDayWorkSelection(userId: string, dateStr: string): DayWorkSelectionValue | null {
     if (!userId || !dateStr) return null;
     const todayShift = getUserShiftOnDate(userId, dateStr);
@@ -322,6 +352,14 @@ export default function App() {
     const resolved = resolveDayWorkSelection(userId, nextDate);
     if (resolved) {
       setLeaveSelection(resolved);
+      return;
+    }
+
+    const rawShift = formatShiftCode(getUserShiftOnDate(userId, nextDate));
+    if (rawShift === 'N' || rawShift === 'W') {
+      setLeaveSelection('LEAVE_OFF');
+    } else {
+      setLeaveSelection('E');
     }
   }
 
@@ -342,6 +380,14 @@ export default function App() {
       if (resolved === 'Y1' || resolved === 'Y2') {
         setManualBlockShift(resolved);
       }
+      return;
+    }
+
+    const rawShift = formatShiftCode(getUserShiftOnDate(nextUserId, nextDate));
+    if (rawShift === 'N' || rawShift === 'W') {
+      setManualSelection('LEAVE_OFF');
+    } else {
+      setManualSelection('E');
     }
   }
 
@@ -367,9 +413,14 @@ export default function App() {
       setLeaveRequests((leaveRes.data ?? []) as LeaveRequestRow[]);
       setUnavailableSubs((unavailRes.data ?? []) as UnavailableSubRow[]);
 
-      const defaultUserId = loadedProfiles[0]?.id ?? '';
-      if (!manualLeaveUserId && defaultUserId) {
-        setManualLeaveUserId(defaultUserId);
+      const apcList = loadedProfiles.filter(
+        (p) => p.work_area === 'APC' && p.cycle_order != null
+      );
+      if (!manualLeaveUserId && apcList[0]?.id) {
+        setManualLeaveUserId(apcList[0].id);
+      }
+      if (!manualForceSub1Id && apcList[0]?.id) {
+        setManualForceSub1Id(apcList[0].id);
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : '데이터 로드 중 오류가 발생했습니다.';
@@ -385,19 +436,26 @@ export default function App() {
     }
   }, [currentUserId]);
 
-  // schedules / unavailableSubs 로드 시 현재 날짜·선택자 기준으로 해당일 근무 자동 동기화
   useEffect(() => {
     if (schedules.length === 0) return;
     if (currentUserId && leaveDate) {
       syncLeaveSelectionWithDate(leaveDate, currentUserId);
     }
+  }, [schedules, unavailableSubs, currentUserId, leaveDate]);
+
+  useEffect(() => {
+    if (schedules.length === 0) return;
     if (currentUserId && blockDate) {
       syncBlockDayShiftWithUserDate(currentUserId, blockDate);
     }
+  }, [schedules, unavailableSubs, currentUserId, blockDate]);
+
+  useEffect(() => {
+    if (schedules.length === 0) return;
     if (manualLeaveUserId && manualLeaveDate) {
       syncManualSelectionWithUserDate(manualLeaveUserId, manualLeaveDate);
     }
-  }, [schedules, unavailableSubs, currentUserId]);
+  }, [schedules, unavailableSubs, manualLeaveUserId, manualLeaveDate]);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -422,7 +480,9 @@ export default function App() {
 
   function handleLeaveDateChange(nextDate: string) {
     setLeaveDate(nextDate);
-    syncLeaveSelectionWithDate(nextDate, currentUserId);
+    if (currentUserId && nextDate) {
+      syncLeaveSelectionWithDate(nextDate, currentUserId);
+    }
   }
 
   function handleBlockDateChange(nextDate: string) {
@@ -437,6 +497,7 @@ export default function App() {
     setManualLeaveUserId(nextUserId);
     setManualLeaveDate(nextDate);
     setManualBlockErrorMsg(null);
+    setManualForceBlockConfirmed(false);
     syncManualSelectionWithUserDate(nextUserId, nextDate);
   }
 
@@ -491,33 +552,119 @@ export default function App() {
     manualSelection === 'Y1' || manualSelection === 'Y2' || manualSelection === 'LEAVE_OFF';
   const effectiveManualLeaveType: LeaveType = manualSelection === 'NW' ? 'NW' : 'E';
 
-  // 해당 휴가일(및 NW의 익일)에 실제 Y1 근무자를 자동 탐색
-  function findY1WorkerForLeave(
+  function findY1Y2CandidatesForLeave(
     targetUserId: string,
     targetDate: string,
     targetType: LeaveType
-  ): Profile | null {
-    if (!targetDate) return null;
+  ): Profile[] {
+    if (!targetDate) return [];
     const d0 = targetDate;
     const d1 = format(addDays(parseISO(targetDate), 1), 'yyyy-MM-dd');
     const targetDates = targetType === 'NW' ? [d0, d1] : [d0];
 
-    for (const dateStr of targetDates) {
-      for (const p of displayOrderedProfiles) {
-        if (p.id === targetUserId) continue;
-        const shift = getUserShiftOnDate(p.id, dateStr);
-        if (shift === 'Y1') {
-          return p;
+    const allowedShifts: BlockedOffShift[] = ['Y1', 'Y2'];
+    const consecutiveIds = new Set<string>();
+    const consecutiveList: Profile[] = [];
+
+    if (targetType === 'NW') {
+      for (const shiftCode of allowedShifts) {
+        for (const p of displayOrderedProfiles) {
+          if (p.id === targetUserId || consecutiveIds.has(p.id)) continue;
+
+          const s0 = getUserShiftOnDate(p.id, d0);
+          const s1 = getUserShiftOnDate(p.id, d1);
+          const b0 = getBlockedShiftsOnDate(p.id, d0);
+          const b1 = getBlockedShiftsOnDate(p.id, d1);
+
+          const isContinuousShift = s0 === shiftCode && s1 === shiftCode;
+          const isNotBlocked = !b0.includes(shiftCode) && !b1.includes(shiftCode);
+
+          if (isContinuousShift && isNotBlocked) {
+            consecutiveIds.add(p.id);
+            consecutiveList.push(p);
+          }
+        }
+      }
+
+      if (consecutiveList.length > 0) {
+        return consecutiveList;
+      }
+    }
+
+    const fallbackIds = new Set<string>();
+    const fallbackList: Profile[] = [];
+
+    for (const shiftCode of allowedShifts) {
+      for (const dateStr of targetDates) {
+        for (const p of displayOrderedProfiles) {
+          if (p.id === targetUserId || fallbackIds.has(p.id)) continue;
+          const s = getUserShiftOnDate(p.id, dateStr);
+          const b = getBlockedShiftsOnDate(p.id, dateStr);
+          if (s === shiftCode && !b.includes(shiftCode)) {
+            fallbackIds.add(p.id);
+            fallbackList.push(p);
+          }
         }
       }
     }
-    return null;
+
+    return fallbackList;
   }
 
-  // 선택된 날짜의 근무자별 행 (화면 표출 순서 적용)
+  // Y2 부재 시 Y1 근무자를 'E' 대근으로 지정하기 위한 Y1 근무자 후보 탐색
+  function findY1CandidatesForEDuty(
+    targetUserId: string,
+    targetDate: string,
+    targetType: LeaveType
+  ): Profile[] {
+    if (!targetDate) return [];
+    const d0 = targetDate;
+    const d1 = format(addDays(parseISO(targetDate), 1), 'yyyy-MM-dd');
+    const targetDates = targetType === 'NW' ? [d0, d1] : [d0];
+
+    const consecutiveIds = new Set<string>();
+    const consecutiveList: Profile[] = [];
+
+    if (targetType === 'NW') {
+      for (const p of displayOrderedProfiles) {
+        if (p.id === targetUserId || consecutiveIds.has(p.id)) continue;
+        const s0 = getUserShiftOnDate(p.id, d0);
+        const s1 = getUserShiftOnDate(p.id, d1);
+        const b0 = getBlockedShiftsOnDate(p.id, d0);
+        const b1 = getBlockedShiftsOnDate(p.id, d1);
+        if (s0 === 'Y1' && s1 === 'Y1' && !b0.includes('Y1') && !b1.includes('Y1')) {
+          consecutiveIds.add(p.id);
+          consecutiveList.push(p);
+        }
+      }
+      if (consecutiveList.length > 0) {
+        return consecutiveList;
+      }
+    }
+
+    const list: Profile[] = [];
+    const seen = new Set<string>();
+    for (const dateStr of targetDates) {
+      for (const p of displayOrderedProfiles) {
+        if (p.id === targetUserId || seen.has(p.id)) continue;
+        const s = getUserShiftOnDate(p.id, dateStr);
+        const b = getBlockedShiftsOnDate(p.id, dateStr);
+        if (s === 'Y1' && !b.includes('Y1')) {
+          seen.add(p.id);
+          list.push(p);
+        }
+      }
+    }
+    return list;
+  }
+
   const dayRows = useMemo(() => {
-    const rows = schedules.filter((s) => s.work_date === selectedDate);
-    const filtered = onlyMyShift && currentUserId ? rows.filter((r) => r.user_id === currentUserId) : rows;
+    const apcIdSet = new Set(displayOrderedProfiles.map((p) => p.id));
+    const rows = schedules.filter((s) => s.work_date === selectedDate && apcIdSet.has(s.user_id));
+    const filtered =
+      onlyMyShift && isApcWorker && currentUserId
+        ? rows.filter((r) => r.user_id === currentUserId)
+        : rows;
     return filtered.sort((a, b) => {
       const pa = profileMap.get(a.user_id);
       const pb = profileMap.get(b.user_id);
@@ -526,32 +673,82 @@ export default function App() {
       if (ra !== rb) return ra - rb;
       return (pa?.cycle_order ?? 99) - (pb?.cycle_order ?? 99);
     });
-  }, [schedules, selectedDate, onlyMyShift, currentUserId, profileMap]);
+  }, [schedules, selectedDate, onlyMyShift, isApcWorker, currentUserId, profileMap, displayOrderedProfiles]);
 
-  // 휴가 신청 미리보기
   const leavePreview = useMemo(() => {
-    if (!currentUserId || isLeaveNonApplicable) return null;
+    if (!currentUserId || !isApcWorker || isLeaveNonApplicable) return null;
     return calculateLeaveAndSubs(
       schedules,
-      profiles,
+      displayOrderedProfiles,
       currentUserId,
       leaveDate,
       effectiveLeaveType,
       unavailableSubs
     );
-  }, [schedules, profiles, currentUserId, leaveDate, isLeaveNonApplicable, effectiveLeaveType, unavailableSubs]);
+  }, [
+    schedules,
+    displayOrderedProfiles,
+    currentUserId,
+    isApcWorker,
+    leaveDate,
+    isLeaveNonApplicable,
+    effectiveLeaveType,
+    unavailableSubs,
+  ]);
 
-  const leaveDetectedY1 = useMemo(() => {
-    if (!currentUserId || isLeaveNonApplicable) return null;
-    return findY1WorkerForLeave(currentUserId, leaveDate, effectiveLeaveType);
-  }, [currentUserId, leaveDate, isLeaveNonApplicable, effectiveLeaveType, displayOrderedProfiles, scheduleMap]);
+  const leaveY1Y2Candidates = useMemo(() => {
+    if (!currentUserId || !isApcWorker || isLeaveNonApplicable) return [];
+    return findY1Y2CandidatesForLeave(currentUserId, leaveDate, effectiveLeaveType);
+  }, [
+    currentUserId,
+    isApcWorker,
+    leaveDate,
+    isLeaveNonApplicable,
+    effectiveLeaveType,
+    displayOrderedProfiles,
+    scheduleMap,
+    unavailableMap,
+  ]);
 
-  // 관리자 수동 휴가 미리보기
+  const leaveY1AsECandidates = useMemo(() => {
+    if (!currentUserId || !isApcWorker || isLeaveNonApplicable) return [];
+    return findY1CandidatesForEDuty(currentUserId, leaveDate, effectiveLeaveType);
+  }, [
+    currentUserId,
+    isApcWorker,
+    leaveDate,
+    isLeaveNonApplicable,
+    effectiveLeaveType,
+    displayOrderedProfiles,
+    scheduleMap,
+    unavailableMap,
+  ]);
+
+  useEffect(() => {
+    if (leaveY1Y2Candidates.length > 0) {
+      if (!myOverrideUserId || !leaveY1Y2Candidates.some((c) => c.id === myOverrideUserId)) {
+        setMyOverrideUserId(leaveY1Y2Candidates[0].id);
+      }
+    } else {
+      setMyOverrideUserId('');
+    }
+  }, [leaveY1Y2Candidates, myOverrideUserId]);
+
+  useEffect(() => {
+    if (leaveY1AsECandidates.length > 0) {
+      if (!myY1AsEUserId || !leaveY1AsECandidates.some((c) => c.id === myY1AsEUserId)) {
+        setMyY1AsEUserId(leaveY1AsECandidates[0].id);
+      }
+    } else {
+      setMyY1AsEUserId('');
+    }
+  }, [leaveY1AsECandidates, myY1AsEUserId]);
+
   const manualLeavePreview = useMemo(() => {
     if (!manualLeaveUserId || !manualLeaveDate || isManualNonApplicable) return null;
     return calculateLeaveAndSubs(
       schedules,
-      profiles,
+      displayOrderedProfiles,
       manualLeaveUserId,
       manualLeaveDate,
       effectiveManualLeaveType,
@@ -559,7 +756,7 @@ export default function App() {
     );
   }, [
     schedules,
-    profiles,
+    displayOrderedProfiles,
     manualLeaveUserId,
     manualLeaveDate,
     isManualNonApplicable,
@@ -567,9 +764,9 @@ export default function App() {
     unavailableSubs,
   ]);
 
-  const manualDetectedY1 = useMemo(() => {
-    if (!manualLeaveUserId || !manualLeaveDate || isManualNonApplicable) return null;
-    return findY1WorkerForLeave(manualLeaveUserId, manualLeaveDate, effectiveManualLeaveType);
+  const manualY1Y2Candidates = useMemo(() => {
+    if (!manualLeaveUserId || !manualLeaveDate || isManualNonApplicable) return [];
+    return findY1Y2CandidatesForLeave(manualLeaveUserId, manualLeaveDate, effectiveManualLeaveType);
   }, [
     manualLeaveUserId,
     manualLeaveDate,
@@ -577,9 +774,17 @@ export default function App() {
     effectiveManualLeaveType,
     displayOrderedProfiles,
     scheduleMap,
+    unavailableMap,
   ]);
 
-  // 휴가 시작일(d0)과 휴가 구분('E' 또는 'NW') 기준으로 해당 날짜에 대근으로 들어가야 할 실제 근무 코드 반환
+  useEffect(() => {
+    if (manualY1Y2Candidates.length > 0) {
+      if (!manualForceSub1Id || !manualY1Y2Candidates.some((c) => c.id === manualForceSub1Id)) {
+        setManualForceSub1Id(manualY1Y2Candidates[0].id);
+      }
+    }
+  }, [manualY1Y2Candidates, manualForceSub1Id]);
+
   function getCoveredShiftCodeForDate(
     startDateStr: string,
     dateStr: string,
@@ -594,23 +799,35 @@ export default function App() {
     return 'E';
   }
 
-  // 예외처리(자동 탐지된 Y1 지정 / 외부 임시 T)를 반영해 스케줄/대근 저장 공통 함수
   async function persistLeaveWithException(params: {
     targetUserId: string;
     targetDate: string;
     targetType: LeaveType;
     overrideMode: SubOverrideMode;
-    detectedY1User: Profile | null;
+    selectedY1Y2UserId: string;
+    selectedY1AsEUserId?: string;
+    forceSub1Id: string;
+    forceSub2Id: string;
     autoResult: ReturnType<typeof calculateLeaveAndSubs> | null;
   }) {
-    const { targetUserId, targetDate, targetType, overrideMode, detectedY1User, autoResult } = params;
+    const {
+      targetUserId,
+      targetDate,
+      targetType,
+      overrideMode,
+      selectedY1Y2UserId,
+      selectedY1AsEUserId = '',
+      forceSub1Id,
+      forceSub2Id,
+      autoResult,
+    } = params;
 
     const d0 = targetDate;
     const d1 = format(addDays(parseISO(targetDate), 1), 'yyyy-MM-dd');
     const targetDates = new Set(targetType === 'NW' ? [d0, d1] : [d0]);
 
     let finalSub1Id: string | null = null;
-    const finalSub2Id: string | null = autoResult?.subUser2 ? autoResult.subUser2.id : null;
+    let finalSub2Id: string | null = autoResult?.subUser2 ? autoResult.subUser2.id : null;
     let isTempT = false;
 
     if (overrideMode === 'auto') {
@@ -618,14 +835,32 @@ export default function App() {
         throw new Error(autoResult?.reason || '자동 대근 배정 조건을 충족하지 못했습니다.');
       }
       finalSub1Id = autoResult.subUser1.id;
-    } else if (overrideMode === 'y1_user') {
-      if (!detectedY1User || detectedY1User.id === targetUserId) {
-        throw new Error('해당 휴가일에 대근으로 배정할 Y1 근무자를 찾을 수 없습니다.');
+    } else if (overrideMode === 'y1_y2_user') {
+      if (!selectedY1Y2UserId || selectedY1Y2UserId === targetUserId) {
+        throw new Error('해당 휴가일에 대근으로 배정할 Y1/Y2 근무자를 선택해 주세요.');
       }
-      finalSub1Id = detectedY1User.id;
+      finalSub1Id = selectedY1Y2UserId;
+      if (targetType === 'NW') {
+        finalSub2Id = selectedY1Y2UserId;
+      }
+    } else if (overrideMode === 'y1_as_e') {
+      if (!selectedY1AsEUserId || selectedY1AsEUserId === targetUserId) {
+        throw new Error('E 근무자로 대근 지정할 Y1 근무자를 선택해 주세요.');
+      }
+      finalSub1Id = selectedY1AsEUserId;
+      if (targetType === 'NW') {
+        finalSub2Id = selectedY1AsEUserId;
+      }
+    } else if (overrideMode === 'admin_force') {
+      if (!forceSub1Id || forceSub1Id === targetUserId) {
+        throw new Error('강제 지정할 대근자를 선택해 주세요.');
+      }
+      finalSub1Id = forceSub1Id;
+      finalSub2Id = targetType === 'NW' ? (forceSub2Id || forceSub1Id) : null;
     } else if (overrideMode === 'temp_t') {
       isTempT = true;
-      finalSub1Id = autoResult?.subUser1?.id ?? null;
+      finalSub1Id = null;
+      finalSub2Id = null;
     }
 
     const baseApplied = applyLeaveToSchedules(
@@ -640,15 +875,58 @@ export default function App() {
     const affectedRows = baseApplied
       .filter((r) => targetDates.has(r.work_date))
       .map((r) => {
-        // 예외처리로 Y1 근무자가 대근 들어갈 때는 'Y1'이 아니라 실제 대신 들어가는 근무 코드('E', 'N', 'W') + is_sub=true로 저장
-        if (overrideMode === 'y1_user' && finalSub1Id && r.user_id === finalSub1Id) {
-          const coveredShift = getCoveredShiftCodeForDate(targetDate, r.work_date, targetType);
-          return {
-            ...r,
-            actual_shift: coveredShift,
-            is_sub: true,
-          };
+        if (overrideMode === 'y1_y2_user' && finalSub1Id) {
+          if (r.user_id === finalSub1Id) {
+            return {
+              ...r,
+              actual_shift: getCoveredShiftCodeForDate(targetDate, r.work_date, targetType),
+              is_sub: true,
+            };
+          }
+          if (targetType === 'NW' && r.user_id !== targetUserId && r.actual_shift === 'OFF') {
+            return {
+              ...r,
+              actual_shift: r.original_shift,
+              is_sub: false,
+            };
+          }
         }
+
+        if (overrideMode === 'y1_as_e' && finalSub1Id) {
+          if (r.user_id === finalSub1Id) {
+            return {
+              ...r,
+              actual_shift: 'E',
+              is_sub: true,
+            };
+          }
+          if (targetType === 'NW' && r.user_id !== targetUserId && r.actual_shift === 'OFF') {
+            return {
+              ...r,
+              actual_shift: r.original_shift,
+              is_sub: false,
+            };
+          }
+        }
+
+        if (overrideMode === 'admin_force') {
+          const daySubId = r.work_date === d0 ? finalSub1Id : finalSub2Id || finalSub1Id;
+          if (daySubId && r.user_id === daySubId) {
+            return {
+              ...r,
+              actual_shift: getCoveredShiftCodeForDate(targetDate, r.work_date, targetType),
+              is_sub: true,
+            };
+          }
+          if (r.user_id !== targetUserId && r.user_id !== daySubId && r.actual_shift === 'OFF') {
+            return {
+              ...r,
+              actual_shift: r.original_shift,
+              is_sub: false,
+            };
+          }
+        }
+
         if (isTempT && r.user_id === targetUserId) {
           return {
             ...r,
@@ -656,6 +934,7 @@ export default function App() {
             is_sub: true,
           };
         }
+
         return r;
       });
 
@@ -675,20 +954,30 @@ export default function App() {
     if (leaveErr) throw leaveErr;
 
     const targetName = profileMap.get(targetUserId)?.name ?? '근무자';
-    const coveredLabel = targetType === 'NW' ? 'N/W' : 'E';
+    const coveredLabel = targetType === 'NW' ? 'NW(N/W)' : 'E';
     if (isTempT) {
       return `${targetName}님 ${targetDate} (${targetType}) 휴가 및 외부 임시('T') 대근이 반영되었습니다.`;
     }
-    if (overrideMode === 'y1_user' && finalSub1Id) {
+    if (overrideMode === 'y1_as_e' && finalSub1Id) {
+      const subName = profileMap.get(finalSub1Id)?.name ?? '근무자';
+      return `${targetName}님 ${targetDate} (${targetType}) 휴가에 Y1 ${subName}님 E 대근이 반영되었습니다.`;
+    }
+    if (overrideMode === 'y1_y2_user' && finalSub1Id) {
       const subName = profileMap.get(finalSub1Id)?.name ?? '근무자';
       return `${targetName}님 ${targetDate} (${targetType}) 휴가에 ${subName}님 ${coveredLabel} 대근이 반영되었습니다.`;
+    }
+    if (overrideMode === 'admin_force' && finalSub1Id) {
+      const sub1Name = profileMap.get(finalSub1Id)?.name ?? '근무자';
+      const sub2Name = finalSub2Id ? profileMap.get(finalSub2Id)?.name : null;
+      return `${targetName}님 ${targetDate} (${targetType}) 휴가에 관리자 지정 대근(${sub1Name}${
+        sub2Name && sub2Name !== sub1Name ? ` / ${sub2Name}` : ''
+      })이 반영되었습니다.`;
     }
     return `${targetName}님 ${targetDate} (${targetType}) 휴가 및 자동 대근 배정이 반영되었습니다.`;
   }
 
-  // 로그인 개인 휴가 확정 및 DB 반영
   async function handleSubmitLeave() {
-    if (!currentUserId || isLeaveNonApplicable) return;
+    if (!currentUserId || !isApcWorker || isLeaveNonApplicable) return;
     setSubmittingLeave(true);
     setStatusBanner(null);
 
@@ -698,7 +987,10 @@ export default function App() {
         targetDate: leaveDate,
         targetType: effectiveLeaveType,
         overrideMode: subOverrideMode,
-        detectedY1User: leaveDetectedY1,
+        selectedY1Y2UserId: myOverrideUserId,
+        selectedY1AsEUserId: myY1AsEUserId,
+        forceSub1Id: myOverrideUserId,
+        forceSub2Id: myOverrideUserId,
         autoResult: leavePreview,
       });
       setStatusBanner({ type: 'ok', msg });
@@ -711,9 +1003,8 @@ export default function App() {
     }
   }
 
-  // 관리자 수동 휴가 확정 및 DB 반영
   async function handleSubmitManualLeave() {
-    if (me?.role !== 'admin' || !manualLeaveUserId || isManualNonApplicable) return;
+    if (!isAdmin || !manualLeaveUserId || isManualNonApplicable) return;
     setSubmittingManualLeave(true);
     setStatusBanner(null);
 
@@ -723,7 +1014,9 @@ export default function App() {
         targetDate: manualLeaveDate,
         targetType: effectiveManualLeaveType,
         overrideMode: manualOverrideMode,
-        detectedY1User: manualDetectedY1,
+        selectedY1Y2UserId: manualForceSub1Id,
+        forceSub1Id: manualForceSub1Id,
+        forceSub2Id: manualForceSub2Id,
         autoResult: manualLeavePreview,
       });
       setStatusBanner({ type: 'ok', msg });
@@ -736,7 +1029,6 @@ export default function App() {
     }
   }
 
-  // 휴가 취소 및 원복
   async function handleCancelLeave(req: LeaveRequestRow) {
     if (!req.id) return;
     setStatusBanner(null);
@@ -766,7 +1058,6 @@ export default function App() {
     }
   }
 
-  // 특정 날짜·근무자·구분(Y1/Y2)에 이미 배정된 승인 휴가 대근 내역 찾기
   function findAssignedLeaveForSub(
     targetDate: string,
     targetUserId: string,
@@ -806,16 +1097,28 @@ export default function App() {
     return null;
   }
 
-  // 대근 불가(Y1, Y2) 저장 공통 처리
   async function saveUnavailableSubRecord(params: {
     targetDate: string;
     targetUserId: string;
     targetBlockedShift: BlockedOffShift;
     reasonText: string;
+    allowAdminForce?: boolean;
+    isForceConfirmed?: boolean;
+    onRequireForceConfirm?: () => void;
     onError: (msg: string) => void;
     onClearError: () => void;
   }) {
-    const { targetDate, targetUserId, targetBlockedShift, reasonText, onError, onClearError } = params;
+    const {
+      targetDate,
+      targetUserId,
+      targetBlockedShift,
+      reasonText,
+      allowAdminForce = false,
+      isForceConfirmed = false,
+      onRequireForceConfirm,
+      onError,
+      onClearError,
+    } = params;
     if (!targetUserId) return;
     setStatusBanner(null);
     onClearError();
@@ -823,10 +1126,20 @@ export default function App() {
     const assignedConflict = findAssignedLeaveForSub(targetDate, targetUserId, targetBlockedShift);
     if (assignedConflict) {
       const targetPersonName = profileMap.get(targetUserId)?.name ?? '해당 근무자';
-      onError(
-        `${targetDate} ${targetBlockedShift} 대근불가 신청이 제한되었습니다. 현재 ${assignedConflict.requesterName}님의 ${assignedConflict.leaveDate}(${assignedConflict.leaveType}) 휴가로 ${targetPersonName}님이 ${targetBlockedShift} 대근을 해야 합니다. 그래도 대근불가하다면 관리자에게 문의해 주세요.`
-      );
-      return;
+      if (allowAdminForce && !isForceConfirmed) {
+        onRequireForceConfirm?.();
+        onError(
+          `[경고] ${targetDate} ${targetBlockedShift}는 현재 ${assignedConflict.requesterName}님의 ${assignedConflict.leaveDate}(${assignedConflict.leaveType}) 휴가로 ${targetPersonName}님이 ${targetBlockedShift} 대근 배정된 상태입니다. 그래도 지정하려면 아래 '경고 확인 · 강제 대근불가 저장' 버튼을 다시 눌러주세요.`
+        );
+        return;
+      }
+
+      if (!allowAdminForce) {
+        onError(
+          `${targetDate} ${targetBlockedShift} 대근불가 신청이 제한되었습니다. 현재 ${assignedConflict.requesterName}님의 ${assignedConflict.leaveDate}(${assignedConflict.leaveType}) 휴가로 ${targetPersonName}님이 ${targetBlockedShift} 대근을 해야 합니다. 그래도 대근불가하다면 관리자에게 문의해 주세요.`
+        );
+        return;
+      }
     }
 
     try {
@@ -840,7 +1153,9 @@ export default function App() {
       onClearError();
       setStatusBanner({
         type: 'ok',
-        msg: `${targetDate} (${targetBlockedShift} 대근불가) 지정이 저장되었습니다.`,
+        msg: `${targetDate} (${targetBlockedShift} 대근불가)${
+          assignedConflict && allowAdminForce ? ' 강제 지정' : ''
+        }이 저장되었습니다.`,
       });
       await loadAllData();
     } catch (err: unknown) {
@@ -849,10 +1164,9 @@ export default function App() {
     }
   }
 
-  // 로그인 개인용 휴가·대근 탭에서 대근 불가(Y1, Y2) 추가
   async function handleAddMyUnavailableSub(e: React.FormEvent) {
     e.preventDefault();
-    if (!currentUserId) return;
+    if (!currentUserId || !isApcWorker) return;
     await saveUnavailableSubRecord({
       targetDate: blockDate,
       targetUserId: currentUserId,
@@ -866,22 +1180,25 @@ export default function App() {
     });
   }
 
-  // 관리자 통합 칸에서 선택 근무자·휴가일 기준 대근 불가(Y1, Y2) 추가
   async function handleAddManualUnavailableSub() {
+    if (!isAdmin) return;
     await saveUnavailableSubRecord({
       targetDate: manualLeaveDate,
       targetUserId: manualLeaveUserId,
       targetBlockedShift: manualBlockShift,
       reasonText: manualBlockReason,
+      allowAdminForce: true,
+      isForceConfirmed: manualForceBlockConfirmed,
+      onRequireForceConfirm: () => setManualForceBlockConfirmed(true),
       onError: setManualBlockErrorMsg,
       onClearError: () => {
         setManualBlockErrorMsg(null);
         setManualBlockReason('');
+        setManualForceBlockConfirmed(false);
       },
     });
   }
 
-  // 대근 불가 삭제
   async function handleRemoveUnavailableSub(id?: number) {
     if (!id) return;
     const { error } = await supabase.from('unavailable_subs').delete().eq('id', id);
@@ -891,12 +1208,12 @@ export default function App() {
     }
   }
 
-  // 6개월 근무표 일괄 생성
   async function handleGenerateSixMonths() {
+    if (!isAdmin) return;
     setGenerating(true);
     setStatusBanner(null);
     try {
-      const generated = generateSixMonthSchedules(profiles, genStartDate, 6, 7);
+      const generated = generateSixMonthSchedules(displayOrderedProfiles, genStartDate, 6, 7);
       const chunkSize = 500;
       for (let i = 0; i < generated.length; i += chunkSize) {
         const chunk = generated.slice(i, i + chunkSize);
@@ -919,7 +1236,6 @@ export default function App() {
     }
   }
 
-  // 단일 월 테이블 HTML 생성 헬퍼 (이름 세로 × 날짜/요일 2줄 헤더 × 날짜 가로, 글자 크기 10pt)
   function renderSingleMonthExcelTable(year: number, month: number, titleText: string) {
     const days = buildMonthDays(year, month);
     if (days.length === 0) return '';
@@ -995,7 +1311,6 @@ export default function App() {
     `;
   }
 
-  // 가로형 엑셀(.xls) 다운로드: 한달 또는 분기별(월별 표 세로 배치 + 사이 빈 줄 2칸)
   function handleExportHorizontalExcel() {
     const [yStr, mStr] = selectedMonth.split('-');
     const year = Number(yStr);
@@ -1014,15 +1329,15 @@ export default function App() {
     if (exportMode === 'quarter') {
       const qMonths = getQuarterMonths(selectedMonth);
       const qIndex = Math.floor((month - 1) / 3) + 1;
-      docTitle = `${year}년 ${qIndex}분기 근무표 (월별 세로 구분)`;
-      fileBaseName = `${year}년_${qIndex}분기_근무표_가로형`;
+      docTitle = `${year}년 ${qIndex}분기 APC 근무표 (월별 세로 구분)`;
+      fileBaseName = `${year}년_${qIndex}분기_APC근무표_가로형`;
       tablesHtml = qMonths
         .map((qm) => renderSingleMonthExcelTable(qm.year, qm.month, qm.title))
         .filter(Boolean)
         .join(spacerRows);
     } else {
-      docTitle = `${year}년 ${month}월 근무표`;
-      fileBaseName = `${year}년_${month}월_근무표_가로형`;
+      docTitle = `${year}년 ${month}월 APC 근무표`;
+      fileBaseName = `${year}년_${month}월_APC근무표_가로형`;
       tablesHtml = renderSingleMonthExcelTable(year, month, docTitle);
     }
 
@@ -1067,7 +1382,7 @@ export default function App() {
             <ClipboardList className="w-5 h-5 text-indigo-600" />
             TVMCR Shift Management
           </div>
-          <p className="text-xs text-slate-500 mb-5">5인 3교대 근무표 조회 및 휴가·대근 관리</p>
+          <p className="text-xs text-slate-500 mb-5">APC 5인 3교대 근무표 조회 및 휴가·대근 관리</p>
 
           <form onSubmit={handleLogin} className="space-y-3">
             <div>
@@ -1120,14 +1435,20 @@ export default function App() {
           <div>
             <div className="text-sm font-bold flex items-center gap-1.5 leading-tight">
               <span>TVMCR Shift Management</span>
-              {me?.role === 'admin' && (
+              {isAdmin && (
                 <span className="text-[10px] bg-amber-400 text-slate-950 px-1.5 py-0.5 rounded font-bold">
                   ADMIN
                 </span>
               )}
+              {isViewer && (
+                <span className="text-[10px] bg-slate-600 text-white px-1.5 py-0.5 rounded font-bold">
+                  조회전용
+                </span>
+              )}
             </div>
             <div className="text-[11px] text-slate-300 leading-tight">
-              {me?.name ?? sessionEmail} · 5인 3교대 (E·N·W·Y1·Y2)
+              {me?.name ?? sessionEmail}
+              {me?.work_area ? ` [${me.work_area}]` : ''} · APC 5인 3교대 (E·N·W·Y1·Y2)
             </div>
           </div>
           <div className="flex items-center gap-1.5">
@@ -1172,7 +1493,6 @@ export default function App() {
             <section className="space-y-3">
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  {/* 1일 / 1달 전환 */}
                   <div className="inline-flex rounded-xl border border-slate-300 bg-white p-0.5">
                     <button
                       type="button"
@@ -1194,17 +1514,19 @@ export default function App() {
                     </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setOnlyMyShift((v) => !v)}
-                    className={`text-xs px-2.5 py-1 rounded-full font-medium border transition ${
-                      onlyMyShift
-                        ? 'bg-indigo-600 text-white border-indigo-600'
-                        : 'bg-white text-slate-600 border-slate-300'
-                    }`}
-                  >
-                    {onlyMyShift ? '내 근무만' : '전체 5명'}
-                  </button>
+                  {isApcWorker && (
+                    <button
+                      type="button"
+                      onClick={() => setOnlyMyShift((v) => !v)}
+                      className={`text-xs px-2.5 py-1 rounded-full font-medium border transition ${
+                        onlyMyShift
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white text-slate-600 border-slate-300'
+                      }`}
+                    >
+                      {onlyMyShift ? '내 근무만' : '전체 5명'}
+                    </button>
+                  )}
                 </div>
 
                 {viewMode === 'day' ? (
@@ -1259,7 +1581,6 @@ export default function App() {
                       </button>
                     </div>
 
-                    {/* 가로형(이름 세로 × 날짜 가로) 엑셀 출력 바 */}
                     <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200">
                       <div className="inline-flex rounded-xl border border-slate-300 bg-white p-0.5">
                         <button
@@ -1346,9 +1667,9 @@ export default function App() {
 
                           {!isBlockedCurrentShift && (
                             <span
-                              className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
-                                SHIFT_BADGE[displayCode] ?? 'bg-slate-100 text-slate-700'
-                              }`}
+                              className={`px-3 py-1.5 rounded-xl font-bold border ${
+                                getShiftTextSizeClass(displayCode, 'text-xs')
+                              } ${SHIFT_BADGE[displayCode] ?? 'bg-slate-100 text-slate-700'}`}
                             >
                               {displayCode}
                             </span>
@@ -1371,7 +1692,6 @@ export default function App() {
                   </div>
 
                   <div className="rounded-2xl border border-slate-200 bg-white">
-                    {/* 스크롤 시 상단 헤더(56px) 바로 아래에 확실히 고정되는 이름 헤더 바 */}
                     <div className="sticky top-[56px] z-20 flex bg-slate-800 text-white text-xs font-bold rounded-t-2xl overflow-x-auto border-b border-slate-700">
                       <div className="w-[92px] shrink-0 px-2 py-2.5 bg-slate-900 border-r border-slate-700">
                         날짜
@@ -1386,7 +1706,6 @@ export default function App() {
                       ))}
                     </div>
 
-                    {/* 날짜별 행 */}
                     <div className="divide-y divide-slate-200">
                       {monthDays.map((d) => {
                         const isToday = d.dateStr === todayStr;
@@ -1448,7 +1767,9 @@ export default function App() {
                                 >
                                   {!isBlockedCurrentShift && (
                                     <span
-                                      className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border text-[11px] font-bold ${badgeClass}`}
+                                      className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border font-bold ${
+                                        getShiftTextSizeClass(code, 'text-[11px]')
+                                      } ${badgeClass}`}
                                     >
                                       {code}
                                       {item?.is_sub && (
@@ -1478,260 +1799,316 @@ export default function App() {
             </section>
           )}
 
-          {activeTab === 'leave' && (
+          {activeTab === 'leave' && !isViewer && (
             <section className="space-y-4">
-              {/* 로그인 개인 전용: 휴가 신청 & 대근불가(Y1, Y2) 통합 카드 */}
-              <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-sm font-bold flex items-center gap-1.5">
-                    <PlusCircle className="w-4 h-4 text-indigo-600" />
-                    내 휴가 신청
-                  </h2>
-                  <span className="text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded-full">
-                    {me?.name ?? '본인'}
-                  </span>
-                </div>
-
-                {/* 1) 휴가 신청 영역 */}
-                <div className="space-y-3">
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">시작일</label>
-                      <input
-                        type="date"
-                        value={leaveDate}
-                        onChange={(e) => handleLeaveDateChange(e.target.value)}
-                        className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">해당일 근무</label>
-                      <select
-                        value={leaveSelection}
-                        onChange={(e) => setLeaveSelection(e.target.value as DayWorkSelectionValue)}
-                        className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs bg-white"
-                      >
-                        <option value="E">E를 휴가로</option>
-                        <option value="NW">NW를 휴가로</option>
-                        {leaveSelection === 'LEAVE_OFF' && (
-                          <option value="LEAVE_OFF">휴가 (신청 불가 - 조회용)</option>
-                        )}
-                        {leaveSelection === 'Y1' && (
-                          <option value="Y1">
-                            {leaveCurrentBlockedShifts.includes('Y1') ? 'Y1 대근불가' : 'Y1'} (신청 불가 - 조회용)
-                          </option>
-                        )}
-                        {leaveSelection === 'Y2' && (
-                          <option value="Y2">
-                            {leaveCurrentBlockedShifts.includes('Y2') ? 'Y2 대근불가' : 'Y2'} (신청 불가 - 조회용)
-                          </option>
-                        )}
-                      </select>
-                    </div>
+              {isApcWorker && (
+                <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-bold flex items-center gap-1.5">
+                      <PlusCircle className="w-4 h-4 text-indigo-600" />
+                      내 휴가 신청
+                    </h2>
+                    <span className="text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded-full">
+                      {me?.name ?? '본인'}
+                    </span>
                   </div>
 
-                  {isLeaveNonApplicable ? (
-                    <div className="rounded-xl p-3 text-xs border bg-slate-100 border-slate-200 text-slate-600 font-medium">
-                      선택한 날짜({leaveDate})의 해당일 근무는{' '}
-                      <span className="font-bold">
-                        {formatDayWorkStatusLabel(leaveCurrentDayShift, leaveCurrentBlockedShifts)}
-                      </span>
-                      이므로 휴가 신청 대상이 아니며 조회 전용으로 표시됩니다.
-                    </div>
-                  ) : (
-                    <>
-                      {/* Y2 부재 시 예외처리 선택 */}
-                      <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2">
-                        <label className="block text-[11px] font-semibold text-slate-700">
-                          Y2 대근 예외처리 (Y2가 없을 때)
-                        </label>
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">시작일</label>
+                        <input
+                          type="date"
+                          value={leaveDate}
+                          onChange={(e) => handleLeaveDateChange(e.target.value)}
+                          className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">해당일 근무</label>
                         <select
-                          value={subOverrideMode}
-                          onChange={(e) => setSubOverrideMode(e.target.value as SubOverrideMode)}
+                          value={leaveSelection}
+                          onChange={(e) => setLeaveSelection(e.target.value as DayWorkSelectionValue)}
                           className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs bg-white"
                         >
-                          <option value="auto">자동 대근 계산 사용</option>
-                          <option value="y1_user">Y2 부재 → Y1 근무자 대근 지정</option>
-                          <option value="temp_t">Y2 부재 → 외부 임시 인력 (&apos;T&apos;) 표시</option>
+                          <option value="E">E를 휴가로</option>
+                          <option value="NW">NW를 휴가로</option>
+                          {leaveSelection === 'LEAVE_OFF' && (
+                            <option value="LEAVE_OFF">
+                              {formatDayWorkStatusLabel(leaveCurrentDayShift, leaveCurrentBlockedShifts)} (신청 불가 - 조회용)
+                            </option>
+                          )}
+                          {leaveSelection === 'Y1' && (
+                            <option value="Y1">
+                              {leaveCurrentBlockedShifts.includes('Y1') ? 'Y1 대근불가' : 'Y1'} (신청 불가 - 조회용)
+                            </option>
+                          )}
+                          {leaveSelection === 'Y2' && (
+                            <option value="Y2">
+                              {leaveCurrentBlockedShifts.includes('Y2') ? 'Y2 대근불가' : 'Y2'} (신청 불가 - 조회용)
+                            </option>
+                          )}
                         </select>
-
-                        {subOverrideMode === 'y1_user' && (
-                          <div className="rounded-lg bg-white border border-slate-200 px-2.5 py-2 text-[11px] text-slate-700">
-                            해당일 Y1 근무자:{' '}
-                            <span className="font-bold text-indigo-700">
-                              {leaveDetectedY1
-                                ? `${leaveDetectedY1.name} (${effectiveLeaveType === 'NW' ? 'N/W' : 'E'} 대근)`
-                                : '해당일 Y1 근무자 없음'}
-                            </span>
-                          </div>
-                        )}
                       </div>
+                    </div>
 
-                      {leavePreview && (
-                        <div
-                          className={`rounded-xl p-3 text-xs border space-y-1.5 ${
-                            subOverrideMode === 'y1_user'
-                              ? leaveDetectedY1
+                    {isLeaveNonApplicable ? (
+                      <div className="rounded-xl p-3 text-xs border bg-slate-100 border-slate-200 text-slate-600 font-medium">
+                        선택한 날짜({leaveDate})의 해당일 근무는{' '}
+                        <span className="font-bold">
+                          {formatDayWorkStatusLabel(leaveCurrentDayShift, leaveCurrentBlockedShifts)}
+                        </span>
+                        이므로 휴가 신청 대상이 아니며 조회 전용으로 표시됩니다.
+                      </div>
+                    ) : (
+                      <>
+                        <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2">
+                          <label className="block text-[11px] font-semibold text-slate-700">
+                            대근 예외처리 (Y2 부재 / NW 대근 등)
+                          </label>
+                          <select
+                            value={subOverrideMode}
+                            onChange={(e) => setSubOverrideMode(e.target.value as SubOverrideMode)}
+                            className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs bg-white"
+                          >
+                            <option value="auto">자동 대근 계산 사용</option>
+                            <option value="y1_y2_user">
+                              Y2 부재 -&gt; Y1·Y2 근무자 NW 대근으로 지정
+                            </option>
+                            <option value="y1_as_e">
+                              Y2 부재 시 Y1을 E 근무자로 대근 지정
+                            </option>
+                            <option value="temp_t">외부 임시 인력 (&apos;T&apos;) 표시</option>
+                          </select>
+
+                          {subOverrideMode === 'y1_y2_user' && (
+                            <div className="space-y-1">
+                              <label className="block text-[11px] font-semibold text-slate-600">
+                                NW 대근할 Y1 / Y2 근무자 선택
+                              </label>
+                              <select
+                                value={myOverrideUserId}
+                                onChange={(e) => setMyOverrideUserId(e.target.value)}
+                                className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs bg-white"
+                              >
+                                {leaveY1Y2Candidates.length === 0 ? (
+                                  <option value="">선택 가능한 Y1/Y2 근무자 없음</option>
+                                ) : (
+                                  leaveY1Y2Candidates.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                      {c.name} ({effectiveLeaveType === 'NW' ? 'NW 대근' : 'E 대근'})
+                                    </option>
+                                  ))
+                                )}
+                              </select>
+                            </div>
+                          )}
+
+                          {subOverrideMode === 'y1_as_e' && (
+                            <div className="space-y-1">
+                              <label className="block text-[11px] font-semibold text-slate-600">
+                                E 근무자로 대근 지정할 Y1 근무자 선택
+                              </label>
+                              <select
+                                value={myY1AsEUserId}
+                                onChange={(e) => setMyY1AsEUserId(e.target.value)}
+                                className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs bg-white"
+                              >
+                                {leaveY1AsECandidates.length === 0 ? (
+                                  <option value="">선택 가능한 Y1 근무자 없음</option>
+                                ) : (
+                                  leaveY1AsECandidates.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                      {c.name} (Y1 → E 대근)
+                                    </option>
+                                  ))
+                                )}
+                              </select>
+                            </div>
+                          )}
+                        </div>
+
+                        {leavePreview && (
+                          <div
+                            className={`rounded-xl p-3 text-xs border space-y-1.5 ${
+                              subOverrideMode === 'y1_y2_user'
+                                ? myOverrideUserId
+                                  ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                                  : 'bg-rose-50 border-rose-200 text-rose-800'
+                                : subOverrideMode === 'y1_as_e'
+                                ? myY1AsEUserId
+                                  ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                                  : 'bg-rose-50 border-rose-200 text-rose-800'
+                                : subOverrideMode === 'temp_t' || leavePreview.canApply
                                 ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
                                 : 'bg-rose-50 border-rose-200 text-rose-800'
-                              : subOverrideMode === 'temp_t' || leavePreview.canApply
-                              ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
-                              : 'bg-rose-50 border-rose-200 text-rose-800'
-                          }`}
-                        >
-                          {subOverrideMode === 'temp_t' ? (
-                            <div className="font-semibold">
-                              외부 임시 대근(&apos;T&apos;)으로 표시하고 휴가일(&apos;휴가&apos;)을 반영합니다.
-                            </div>
-                          ) : subOverrideMode === 'y1_user' ? (
-                            leaveDetectedY1 ? (
+                            }`}
+                          >
+                            {subOverrideMode === 'temp_t' ? (
                               <div className="font-semibold">
-                                Y1 근무자({leaveDetectedY1.name})를{' '}
-                                {effectiveLeaveType === 'NW' ? 'N/W' : 'E'} 대근으로 지정합니다.
+                                외부 임시 대근(&apos;T&apos;)으로 표시하고 휴가일(&apos;휴가&apos;)을 반영합니다.
                               </div>
-                            ) : (
-                              <div className="font-semibold">
-                                선택한 휴가일에 대근으로 배정할 Y1 근무자를 찾을 수 없습니다.
-                              </div>
-                            )
-                          ) : leavePreview.canApply ? (
-                            <>
-                              <div className="font-bold flex items-center gap-1">
-                                <UserCheck className="w-3.5 h-3.5" />
-                                자동 대근 배정 미리보기
-                              </div>
-                              {leavePreview.summaryLines.map((line, idx) => (
-                                <div key={idx} className="text-[11px]">
-                                  - {line}
+                            ) : subOverrideMode === 'y1_as_e' ? (
+                              myY1AsEUserId ? (
+                                <div className="font-semibold">
+                                  Y1 근무자({profileMap.get(myY1AsEUserId)?.name})를 E 근무자 대근으로 지정합니다.
                                 </div>
-                              ))}
-                            </>
-                          ) : (
-                            <div className="font-semibold flex items-start gap-1.5">
-                              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                              <span>
-                                {leavePreview.reason} (위 예외처리에서 Y1 지정 또는 &apos;T&apos;를 선택하세요.)
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      <button
-                        type="button"
-                        disabled={
-                          submittingLeave ||
-                          (subOverrideMode === 'auto' && !leavePreview?.canApply) ||
-                          (subOverrideMode === 'y1_user' && !leaveDetectedY1)
-                        }
-                        onClick={handleSubmitLeave}
-                        className="w-full rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 text-xs transition disabled:opacity-40"
-                      >
-                        {submittingLeave ? '반영 중...' : '휴가 및 대근 확정'}
-                      </button>
-                    </>
-                  )}
-                </div>
-
-                {/* 2) 같은 카드 내 로그인 본인 대근불가(Y1, Y2) 지정 영역 */}
-                <form
-                  onSubmit={handleAddMyUnavailableSub}
-                  className="pt-4 border-t border-slate-200 space-y-3"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold flex items-center gap-1.5">
-                      <Ban className="w-4 h-4 text-rose-600" />
-                      내 대근불가(Y1, Y2) 지정
-                    </h3>
-                    <div className="flex items-center gap-1 text-[11px] text-slate-600">
-                      <UnavailableCircleBadge shift="Y1" />
-                      <span>Y1 ·</span>
-                      <UnavailableCircleBadge shift="Y2" />
-                      <span>Y2</span>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">날짜</label>
-                      <input
-                        type="date"
-                        value={blockDate}
-                        onChange={(e) => handleBlockDateChange(e.target.value)}
-                        className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">해당일 근무</label>
-                      <select
-                        value={blockDayShiftValue}
-                        onChange={(e) => {
-                          setBlockDayShiftValue(e.target.value);
-                          setBlockErrorMsg(null);
-                        }}
-                        className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs bg-white"
-                      >
-                        {blockShiftOptions.map((optCode) => (
-                          <option key={optCode} value={optCode}>
-                            {formatDayWorkStatusLabel(optCode, blockCurrentBlockedShifts)}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-
-                  <input
-                    type="text"
-                    value={blockReason}
-                    onChange={(e) => setBlockReason(e.target.value)}
-                    placeholder="사유 (선택: 개인 일정, 교육 등)"
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
-                  />
-
-                  {blockErrorMsg && (
-                    <div className="rounded-xl p-3 text-xs border bg-rose-50 border-rose-200 text-rose-800 font-semibold flex items-start gap-1.5">
-                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span>{blockErrorMsg}</span>
-                    </div>
-                  )}
-
-                  <button
-                    type="submit"
-                    className="w-full rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-semibold py-2 text-xs"
-                  >
-                    대근 불가 등록
-                  </button>
-
-                  {unavailableSubs.length > 0 && (
-                    <div className="pt-2 border-t border-slate-100 space-y-1.5">
-                      {unavailableSubs.map((u) => (
-                        <div
-                          key={u.id}
-                          className="flex items-center justify-between text-xs bg-slate-50 px-3 py-2 rounded-xl"
-                        >
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-semibold">{u.work_date}</span>
-                            <span>·</span>
-                            <span>{profileMap.get(u.user_id)?.name}</span>
-                            <UnavailableCircleBadge shift={u.blocked_shift} />
-                            <span className="text-rose-700 font-semibold">{u.blocked_shift} 대근불가</span>
-                            {u.reason && <span className="text-slate-500">({u.reason})</span>}
+                              ) : (
+                                <div className="font-semibold">
+                                  선택 가능한 Y1 근무자가 없습니다.
+                                </div>
+                              )
+                            ) : subOverrideMode === 'y1_y2_user' ? (
+                              myOverrideUserId ? (
+                                <div className="font-semibold">
+                                  선택한 Y1/Y2 근무자({profileMap.get(myOverrideUserId)?.name})를{' '}
+                                  NW(N/W) 대근으로 지정합니다.
+                                </div>
+                              ) : (
+                                <div className="font-semibold">
+                                  선택 가능한 Y1/Y2 대근 근무자가 없습니다.
+                                </div>
+                              )
+                            ) : leavePreview.canApply ? (
+                              <>
+                                <div className="font-bold flex items-center gap-1">
+                                  <UserCheck className="w-3.5 h-3.5" />
+                                  자동 대근 배정 미리보기
+                                </div>
+                                {leavePreview.summaryLines.map((line, idx) => (
+                                  <div key={idx} className="text-[11px]">
+                                    - {line}
+                                  </div>
+                                ))}
+                              </>
+                            ) : (
+                              <div className="font-semibold flex items-start gap-1.5">
+                                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                                <span>
+                                  {leavePreview.reason} (위 예외처리에서 Y1·Y2 NW 대근, Y1의 E 대근 지정 또는 &apos;T&apos;를 선택하거나 관리자에게 문의하세요.)
+                                </span>
+                              </div>
+                            )}
                           </div>
-                          {(u.user_id === currentUserId || me?.role === 'admin') && (
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveUnavailableSub(u.id)}
-                              className="text-slate-400 hover:text-rose-600"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      ))}
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={
+                            submittingLeave ||
+                            (subOverrideMode === 'auto' && !leavePreview?.canApply) ||
+                            (subOverrideMode === 'y1_y2_user' && !myOverrideUserId) ||
+                            (subOverrideMode === 'y1_as_e' && !myY1AsEUserId)
+                          }
+                          onClick={handleSubmitLeave}
+                          className="w-full rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 text-xs transition disabled:opacity-40"
+                        >
+                          {submittingLeave ? '반영 중...' : '휴가 및 대근 확정'}
+                        </button>
+                      </>
+                    )}
+                  </div>
+
+                  {/* 대근 불가(Y1, Y2) 지정 영역 */}
+                  <form
+                    onSubmit={handleAddMyUnavailableSub}
+                    className="pt-4 border-t border-slate-200 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold flex items-center gap-1.5">
+                        <Ban className="w-4 h-4 text-rose-600" />
+                        내 대근불가(Y1, Y2) 지정
+                      </h3>
+                      <div className="flex items-center gap-1 text-[11px] text-slate-600">
+                        <UnavailableCircleBadge shift="Y1" />
+                        <span>Y1 ·</span>
+                        <UnavailableCircleBadge shift="Y2" />
+                        <span>Y2</span>
+                      </div>
                     </div>
-                  )}
-                </form>
-              </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">날짜</label>
+                        <input
+                          type="date"
+                          value={blockDate}
+                          onChange={(e) => handleBlockDateChange(e.target.value)}
+                          className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">해당일 근무</label>
+                        <select
+                          value={blockDayShiftValue}
+                          onChange={(e) => {
+                            setBlockDayShiftValue(e.target.value);
+                            setBlockErrorMsg(null);
+                          }}
+                          className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs bg-white"
+                        >
+                          {blockShiftOptions.map((optCode) => (
+                            <option key={optCode} value={optCode}>
+                              {formatDayWorkStatusLabel(optCode, blockCurrentBlockedShifts)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <input
+                      type="text"
+                      value={blockReason}
+                      onChange={(e) => setBlockReason(e.target.value)}
+                      placeholder="사유 (선택: 개인 일정, 교육 등)"
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    />
+
+                    {blockErrorMsg && (
+                      <div className="rounded-xl p-3 text-xs border bg-rose-50 border-rose-200 text-rose-800 font-semibold flex items-start gap-1.5">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{blockErrorMsg}</span>
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      className="w-full rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-semibold py-2 text-xs"
+                    >
+                      대근 불가 등록
+                    </button>
+
+                    {unavailableSubs.length > 0 && (
+                      <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                        {unavailableSubs.map((u) => (
+                          <div
+                            key={u.id}
+                            className="flex items-center justify-between text-xs bg-slate-50 px-3 py-2 rounded-xl"
+                          >
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-semibold">{u.work_date}</span>
+                              <span>·</span>
+                              <span>{profileMap.get(u.user_id)?.name}</span>
+                              <UnavailableCircleBadge shift={u.blocked_shift} />
+                              <span className="text-rose-700 font-semibold">{u.blocked_shift} 대근불가</span>
+                              {u.reason && <span className="text-slate-500">({u.reason})</span>}
+                            </div>
+                            {(u.user_id === currentUserId || isAdmin) && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveUnavailableSub(u.id)}
+                                className="text-slate-400 hover:text-rose-600"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </form>
+                </div>
+              )}
 
               {/* 휴가 신청 이력 및 취소 */}
               <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2.5">
@@ -1760,10 +2137,10 @@ export default function App() {
                             </div>
                             <div className="text-[11px] text-slate-500 mt-0.5">
                               대근1: {sub1?.name ?? 'T(임시)'}
-                              {sub2 ? ` / 연쇄E대근2: ${sub2.name}` : ''}
+                              {sub2 && sub2.id !== req.sub_user_1 ? ` / 대근2: ${sub2.name}` : ''}
                             </div>
                           </div>
-                          {req.status === 'approved' && (req.user_id === currentUserId || me?.role === 'admin') && (
+                          {req.status === 'approved' && (req.user_id === currentUserId || isAdmin) && (
                             <button
                               type="button"
                               onClick={() => handleCancelLeave(req)}
@@ -1781,7 +2158,7 @@ export default function App() {
             </section>
           )}
 
-          {activeTab === 'admin' && (
+          {activeTab === 'admin' && isAdmin && (
             <section className="space-y-4">
               <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
                 <h2 className="text-sm font-bold flex items-center gap-1.5">
@@ -1789,7 +2166,7 @@ export default function App() {
                   6개월 근무표 일괄 생성
                 </h2>
                 <p className="text-xs text-slate-500 leading-relaxed">
-                  5명의 <code className="bg-slate-100 px-1 rounded">cycle_order</code>(1~5) 설정을 기준으로
+                  APC 5명의 <code className="bg-slate-100 px-1 rounded">cycle_order</code>(1~5) 설정을 기준으로
                   선택한 시작일부터 6개월(+여유 7일) 치 기본 근무표를 생성합니다.
                 </p>
 
@@ -1804,7 +2181,7 @@ export default function App() {
                 </div>
 
                 <div className="bg-slate-50 rounded-xl p-3 text-xs space-y-1">
-                  <div className="font-semibold text-slate-700">등록된 근무자(5명) 확인</div>
+                  <div className="font-semibold text-slate-700">등록된 APC 근무자(5명) 확인</div>
                   {displayOrderedProfiles.map((p) => (
                     <div key={p.id} className="flex justify-between text-[11px] text-slate-600">
                       <span>{p.name}</span>
@@ -1815,27 +2192,22 @@ export default function App() {
 
                 <button
                   type="button"
-                  disabled={generating || me?.role !== 'admin'}
+                  disabled={generating || !isAdmin}
                   onClick={handleGenerateSixMonths}
                   className="w-full rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 text-xs transition disabled:opacity-40"
                 >
                   {generating ? '6개월 근무표 생성 중...' : '6개월 근무표 생성 및 저장'}
                 </button>
-                {me?.role !== 'admin' && (
-                  <p className="text-[11px] text-amber-700">
-                    - 근무표 일괄 생성은 `admin` 권한 계정만 실행할 수 있습니다.
-                  </p>
-                )}
               </div>
 
-              {/* 관리자용 통합 전체 개인별 휴가 수동 입력 + 대근 불가(Y1, Y2) 신청 */}
+              {/* 관리자용 통합 전체 개인별 휴가 수동 입력 + 대근 강제 지정 + 대근 불가(Y1, Y2) 신청 */}
               <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
                 <h2 className="text-sm font-bold flex items-center gap-1.5">
                   <UserCheck className="w-4 h-4 text-indigo-600" />
-                  개인별 휴가 · 대근불가 통합 입력 (전체)
+                  개인별 휴가 · 대근 강제 지정 · 대근불가 (Admin)
                 </h2>
                 <p className="text-[11px] text-slate-500 leading-relaxed">
-                  전체 근무자 중 대상 인원과 날짜를 고른 뒤 같은 화면에서 휴가 저장과 Y1·Y2 대근불가 등록을 함께 처리할 수 있습니다.
+                  APC 근무자 중 대상 인원과 날짜를 고른 뒤 자동 대근 대신 관리자가 대근할 사람을 직접 지정하거나 Y1·Y2 대근불가를 등록할 수 있습니다.
                 </p>
 
                 <div className="grid grid-cols-3 gap-2">
@@ -1844,7 +2216,7 @@ export default function App() {
                     <select
                       value={manualLeaveUserId}
                       onChange={(e) => handleManualLeaveChange(e.target.value, manualLeaveDate)}
-                      disabled={me?.role !== 'admin'}
+                      disabled={!isAdmin}
                       className="w-full rounded-xl border border-slate-300 px-2 py-2 text-xs bg-white disabled:bg-slate-100"
                     >
                       {displayOrderedProfiles.map((p) => (
@@ -1861,7 +2233,7 @@ export default function App() {
                       type="date"
                       value={manualLeaveDate}
                       onChange={(e) => handleManualLeaveChange(manualLeaveUserId, e.target.value)}
-                      disabled={me?.role !== 'admin'}
+                      disabled={!isAdmin}
                       className="w-full rounded-xl border border-slate-300 px-2 py-2 text-xs disabled:bg-slate-100"
                     />
                   </div>
@@ -1873,17 +2245,21 @@ export default function App() {
                       onChange={(e) => {
                         const val = e.target.value as DayWorkSelectionValue;
                         setManualSelection(val);
+                        setManualBlockErrorMsg(null);
+                        setManualForceBlockConfirmed(false);
                         if (val === 'Y1' || val === 'Y2') {
                           setManualBlockShift(val);
                         }
                       }}
-                      disabled={me?.role !== 'admin'}
+                      disabled={!isAdmin}
                       className="w-full rounded-xl border border-slate-300 px-2 py-2 text-xs bg-white disabled:bg-slate-100"
                     >
                       <option value="E">E를 휴가로</option>
                       <option value="NW">NW를 휴가로</option>
                       {manualSelection === 'LEAVE_OFF' && (
-                        <option value="LEAVE_OFF">휴가 (조회용)</option>
+                        <option value="LEAVE_OFF">
+                          {formatDayWorkStatusLabel(manualCurrentDayShift, manualCurrentBlockedShifts)} (조회용)
+                        </option>
                       )}
                       {manualSelection === 'Y1' && (
                         <option value="Y1">
@@ -1899,32 +2275,91 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* 휴가 저장 영역 */}
                 {!isManualNonApplicable ? (
                   <>
-                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2">
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2.5">
                       <label className="block text-[11px] font-semibold text-slate-700">
-                        Y2 대근 예외처리
+                        대근 배정 방식 (Admin 강제 지정 / Y1·Y2 예외 / 임시 T)
                       </label>
                       <select
                         value={manualOverrideMode}
                         onChange={(e) => setManualOverrideMode(e.target.value as SubOverrideMode)}
-                        disabled={me?.role !== 'admin'}
+                        disabled={!isAdmin}
                         className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs bg-white disabled:bg-slate-100"
                       >
                         <option value="auto">자동 대근 계산 사용</option>
-                        <option value="y1_user">Y2 부재 → Y1 근무자 대근 지정</option>
-                        <option value="temp_t">Y2 부재 → 외부 임시 인력 (&apos;T&apos;) 표시</option>
+                        <option value="admin_force">관리자 대근 강제 지정 (직접 선택)</option>
+                        <option value="y1_y2_user">
+                          Y2 부재 -&gt; Y1·Y2 근무자 NW 대근으로 지정
+                        </option>
+                        <option value="temp_t">외부 임시 인력 (&apos;T&apos;) 표시</option>
                       </select>
 
-                      {manualOverrideMode === 'y1_user' && (
-                        <div className="rounded-lg bg-white border border-slate-200 px-2.5 py-2 text-[11px] text-slate-700">
-                          해당일 Y1 근무자:{' '}
-                          <span className="font-bold text-indigo-700">
-                            {manualDetectedY1
-                              ? `${manualDetectedY1.name} (${effectiveManualLeaveType === 'NW' ? 'N/W' : 'E'} 대근)`
-                              : '해당일 Y1 근무자 없음'}
-                          </span>
+                      {manualOverrideMode === 'admin_force' && (
+                        <div className="space-y-2 pt-1">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                              {effectiveManualLeaveType === 'NW' ? '대근자 지정 (N일차 / 기본)' : '대근자 지정 (E 대근)'}
+                            </label>
+                            <select
+                              value={manualForceSub1Id}
+                              onChange={(e) => setManualForceSub1Id(e.target.value)}
+                              className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs bg-white"
+                            >
+                              {displayOrderedProfiles
+                                .filter((p) => p.id !== manualLeaveUserId)
+                                .map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name} ({getCycleShiftLabel(p.cycle_order)})
+                                  </option>
+                                ))}
+                            </select>
+                          </div>
+
+                          {effectiveManualLeaveType === 'NW' && (
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                                W일차 대근자 (선택 · 미선택 시 위 대근자와 동일)
+                              </label>
+                              <select
+                                value={manualForceSub2Id}
+                                onChange={(e) => setManualForceSub2Id(e.target.value)}
+                                className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs bg-white"
+                              >
+                                <option value="">위 대근자와 동일하게 NW 대근</option>
+                                {displayOrderedProfiles
+                                  .filter((p) => p.id !== manualLeaveUserId)
+                                  .map((p) => (
+                                    <option key={p.id} value={p.id}>
+                                      {p.name} ({getCycleShiftLabel(p.cycle_order)})
+                                    </option>
+                                  ))}
+                              </select>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {manualOverrideMode === 'y1_y2_user' && (
+                        <div className="space-y-1">
+                          <label className="block text-[11px] font-semibold text-slate-600">
+                            대근할 Y1 / Y2 근무자 선택
+                          </label>
+                          <select
+                            value={manualForceSub1Id}
+                            onChange={(e) => setManualForceSub1Id(e.target.value)}
+                            className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs bg-white"
+                          >
+                            {manualY1Y2Candidates.length === 0 ? (
+                              <option value="">선택 가능한 Y1/Y2 근무자 없음</option>
+                            ) : (
+                              manualY1Y2Candidates.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.name} ({effectiveManualLeaveType === 'NW' ? 'NW 대근' : 'E 대근'})
+                                </option>
+                              ))
+                            )}
+                          </select>
                         </div>
                       )}
                     </div>
@@ -1932,8 +2367,12 @@ export default function App() {
                     {manualLeavePreview && (
                       <div
                         className={`rounded-xl p-3 text-xs border space-y-1 ${
-                          manualOverrideMode === 'y1_user'
-                            ? manualDetectedY1
+                          manualOverrideMode === 'admin_force'
+                            ? manualForceSub1Id
+                              ? 'bg-amber-50/80 border-amber-200 text-amber-950'
+                              : 'bg-rose-50 border-rose-200 text-rose-800'
+                            : manualOverrideMode === 'y1_y2_user'
+                            ? manualForceSub1Id
                               ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
                               : 'bg-rose-50 border-rose-200 text-rose-800'
                             : manualOverrideMode === 'temp_t' || manualLeavePreview.canApply
@@ -1945,15 +2384,28 @@ export default function App() {
                           <div className="font-semibold">
                             외부 임시 대근(&apos;T&apos;)으로 표시하고 휴가를 저장합니다.
                           </div>
-                        ) : manualOverrideMode === 'y1_user' ? (
-                          manualDetectedY1 ? (
+                        ) : manualOverrideMode === 'admin_force' ? (
+                          manualForceSub1Id ? (
                             <div className="font-semibold">
-                              Y1 근무자({manualDetectedY1.name})를{' '}
-                              {effectiveManualLeaveType === 'NW' ? 'N/W' : 'E'} 대근으로 지정합니다.
+                              관리자 강제 지정: {profileMap.get(manualForceSub1Id)?.name}님
+                              {effectiveManualLeaveType === 'NW' &&
+                              manualForceSub2Id &&
+                              manualForceSub2Id !== manualForceSub1Id
+                                ? ` (N) / ${profileMap.get(manualForceSub2Id)?.name}님 (W)`
+                                : ` (${effectiveManualLeaveType === 'NW' ? 'NW' : 'E'} 대근)`}
+                            </div>
+                          ) : (
+                            <div className="font-semibold">강제 지정할 대근자를 선택해 주세요.</div>
+                          )
+                        ) : manualOverrideMode === 'y1_y2_user' ? (
+                          manualForceSub1Id ? (
+                            <div className="font-semibold">
+                              선택한 Y1/Y2 근무자({profileMap.get(manualForceSub1Id)?.name})를{' '}
+                              NW(N/W) 대근으로 지정합니다.
                             </div>
                           ) : (
                             <div className="font-semibold">
-                              선택한 휴가일에 대근으로 배정할 Y1 근무자를 찾을 수 없습니다.
+                              선택 가능한 Y1/Y2 대근 근무자가 없습니다.
                             </div>
                           )
                         ) : manualLeavePreview.canApply ? (
@@ -1974,10 +2426,11 @@ export default function App() {
                     <button
                       type="button"
                       disabled={
-                        me?.role !== 'admin' ||
+                        !isAdmin ||
                         submittingManualLeave ||
                         (manualOverrideMode === 'auto' && !manualLeavePreview?.canApply) ||
-                        (manualOverrideMode === 'y1_user' && !manualDetectedY1)
+                        ((manualOverrideMode === 'admin_force' || manualOverrideMode === 'y1_y2_user') &&
+                          !manualForceSub1Id)
                       }
                       onClick={handleSubmitManualLeave}
                       className="w-full rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 text-xs transition disabled:opacity-40"
@@ -1995,7 +2448,7 @@ export default function App() {
                   </div>
                 )}
 
-                {/* 같은 칸에서 대근 불가(Y1, Y2) 함께 등록 */}
+                {/* 같은 칸에서 대근 불가(Y1, Y2) 함께 등록 (Admin 경고 확인 후 강제 저장 가능) */}
                 <div className="pt-3 border-t border-slate-200 space-y-2.5">
                   <div className="flex items-center justify-between text-xs font-bold text-slate-800">
                     <span className="flex items-center gap-1.5">
@@ -2013,8 +2466,9 @@ export default function App() {
                       onChange={(e) => {
                         setManualBlockShift(e.target.value as BlockedOffShift);
                         setManualBlockErrorMsg(null);
+                        setManualForceBlockConfirmed(false);
                       }}
-                      disabled={me?.role !== 'admin'}
+                      disabled={!isAdmin}
                       className="rounded-xl border border-slate-300 px-2 py-2 text-xs bg-white disabled:bg-slate-100"
                     >
                       <option value="Y1">
@@ -2029,7 +2483,7 @@ export default function App() {
                       type="text"
                       value={manualBlockReason}
                       onChange={(e) => setManualBlockReason(e.target.value)}
-                      disabled={me?.role !== 'admin'}
+                      disabled={!isAdmin}
                       placeholder="대근불가 사유 (선택)"
                       className="col-span-2 rounded-xl border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-100"
                     />
@@ -2044,11 +2498,15 @@ export default function App() {
 
                   <button
                     type="button"
-                    disabled={me?.role !== 'admin'}
+                    disabled={!isAdmin}
                     onClick={handleAddManualUnavailableSub}
-                    className="w-full rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-semibold py-2 text-xs transition disabled:opacity-40"
+                    className={`w-full rounded-xl text-white font-semibold py-2 text-xs transition disabled:opacity-40 ${
+                      manualForceBlockConfirmed
+                        ? 'bg-rose-600 hover:bg-rose-700'
+                        : 'bg-slate-800 hover:bg-slate-900'
+                    }`}
                   >
-                    대근 불가 등록
+                    {manualForceBlockConfirmed ? '경고 확인 · 강제 대근불가 저장' : '대근 불가 등록'}
                   </button>
                 </div>
               </div>
@@ -2057,7 +2515,11 @@ export default function App() {
         </main>
 
         {/* 하단 탭 바 */}
-        <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md bg-white border-t border-slate-200 grid grid-cols-3 py-2 z-30">
+        <nav
+          className={`fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md bg-white border-t border-slate-200 grid py-2 z-30 ${
+            isViewer ? 'grid-cols-1' : isAdmin ? 'grid-cols-3' : 'grid-cols-2'
+          }`}
+        >
           <button
             type="button"
             onClick={() => setActiveTab('schedule')}
@@ -2068,26 +2530,32 @@ export default function App() {
             <Calendar className="w-4 h-4" />
             근무표
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('leave')}
-            className={`flex flex-col items-center gap-0.5 text-[11px] font-semibold py-1 ${
-              activeTab === 'leave' ? 'text-indigo-600' : 'text-slate-500'
-            }`}
-          >
-            <PlusCircle className="w-4 h-4" />
-            휴가·대근
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('admin')}
-            className={`flex flex-col items-center gap-0.5 text-[11px] font-semibold py-1 ${
-              activeTab === 'admin' ? 'text-indigo-600' : 'text-slate-500'
-            }`}
-          >
-            <ShieldCheck className="w-4 h-4" />
-            6개월 생성
-          </button>
+
+          {!isViewer && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('leave')}
+              className={`flex flex-col items-center gap-0.5 text-[11px] font-semibold py-1 ${
+                activeTab === 'leave' ? 'text-indigo-600' : 'text-slate-500'
+              }`}
+            >
+              <PlusCircle className="w-4 h-4" />
+              휴가·대근
+            </button>
+          )}
+
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('admin')}
+              className={`flex flex-col items-center gap-0.5 text-[11px] font-semibold py-1 ${
+                activeTab === 'admin' ? 'text-indigo-600' : 'text-slate-500'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4" />
+              6개월 생성
+            </button>
+          )}
         </nav>
       </div>
     </div>

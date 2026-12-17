@@ -7,10 +7,11 @@ export type BlockedOffShift = 'Y1' | 'Y2';
 
 export interface Profile {
   id: string;
-  email: string;
   name: string;
-  role: 'admin' | 'member';
-  cycle_order: number | null; // 1: E, 2: Y2, 3: Y1, 4: W, 5: N (기준일 기준)
+  email?: string;
+  role: string;
+  cycle_order: number | null;
+  work_area?: string | null;
 }
 
 export interface ScheduleRow {
