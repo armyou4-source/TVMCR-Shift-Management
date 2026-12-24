@@ -1083,7 +1083,7 @@ export default function App() {
           work_date: d0,
           user_id: manualLeaveUserId,
           actual_shift: 'E',
-          is_sub: false,
+          is_sub: true,
         } as ScheduleRow);
       } else if (manualSelection === 'FORCE_NW') {
         const existingD0 = scheduleMap.get(`${d0}__${manualLeaveUserId}`);
@@ -1099,7 +1099,7 @@ export default function App() {
             work_date: d0,
             user_id: manualLeaveUserId,
             actual_shift: 'N',
-            is_sub: false,
+            is_sub: true,
           } as ScheduleRow,
           {
             ...(existingD1 ?? {
@@ -1110,7 +1110,7 @@ export default function App() {
             work_date: d1,
             user_id: manualLeaveUserId,
             actual_shift: 'W',
-            is_sub: false,
+            is_sub: true,
           } as ScheduleRow
         );
       }
@@ -1124,8 +1124,8 @@ export default function App() {
         type: 'ok',
         msg:
           manualSelection === 'FORCE_E'
-            ? `${personName}님 ${d0} 근무가 'E' 근무로 강제 지정되었습니다.`
-            : `${personName}님 ${d0}(N) ~ ${d1}(W) 근무가 'NW' 근무로 강제 지정되었습니다.`,
+            ? `${personName}님 ${d0} 근무가 'E 대근'으로 지정되었습니다.`
+            : `${personName}님 ${d0}(N 대) ~ ${d1}(W 대) 근무가 'NW 대근'으로 지정되었습니다.`,
       });
       await loadAllData();
     } catch (err: unknown) {
@@ -2324,14 +2324,14 @@ export default function App() {
                 </button>
               </div>
 
-              {/* 관리자용 통합 전체 개인별 휴가 수동 입력 + 근무 강제 지정 + 대근 강제 지정 + 대근 불가(Y1, Y2) 신청 */}
+              {/* 관리자용 통합 전체 개인별 휴가 수동 입력 + 대근 근무 지정 + 대근 강제 지정 + 대근 불가(Y1, Y2) 신청 */}
               <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
                 <h2 className="text-sm font-bold flex items-center gap-1.5">
                   <UserCheck className="w-4 h-4 text-indigo-600" />
                   개인별 휴가 · 대근 강제 지정 · 대근불가 (Admin)
                 </h2>
                 <p className="text-[11px] text-slate-500 leading-relaxed">
-                  APC 근무자 중 대상 인원과 날짜를 고른 뒤 E/NW 근무 강제 지정, 대근 직접 지정,
+                  APC 근무자 중 대상 인원과 날짜를 고른 뒤 E/NW 대근 근무 지정, 대근 직접 지정,
                   또는 Y1·Y2 대근불가를 등록할 수 있습니다.
                 </p>
 
@@ -2387,8 +2387,8 @@ export default function App() {
                     >
                       <option value="E">E를 휴가로</option>
                       <option value="NW">NW를 휴가로</option>
-                      <option value="FORCE_E">E 근무로 지정</option>
-                      <option value="FORCE_NW">NW 근무로 지정</option>
+                      <option value="FORCE_E">E 대근 근무로 지정</option>
+                      <option value="FORCE_NW">NW 대근 근무로 지정</option>
                       {manualSelection === 'LEAVE_OFF' && (
                         <option value="LEAVE_OFF">
                           {formatDayWorkStatusLabel(
@@ -2421,18 +2421,18 @@ export default function App() {
                             {profileMap.get(manualLeaveUserId)?.name ?? ''}
                           </span>
                           님의 <span className="font-bold">{manualLeaveDate}</span> 근무를{' '}
-                          <span className="font-bold">E 근무</span>로 강제 지정합니다.
+                          <span className="font-bold">E 대근 근무</span>로 지정합니다.
                         </>
                       ) : (
                         <>
                           <span className="font-bold">
                             {profileMap.get(manualLeaveUserId)?.name ?? ''}
                           </span>
-                          님의 <span className="font-bold">{manualLeaveDate}</span>(N) ~{' '}
+                          님의 <span className="font-bold">{manualLeaveDate}</span>(N 대) ~{' '}
                           <span className="font-bold">
                             {format(addDays(parseISO(manualLeaveDate), 1), 'yyyy-MM-dd')}
                           </span>
-                          (W) 근무를 <span className="font-bold">NW 근무</span>로 강제 지정합니다.
+                          (W 대) 근무를 <span className="font-bold">NW 대근 근무</span>로 지정합니다.
                         </>
                       )}
                     </div>
@@ -2446,8 +2446,8 @@ export default function App() {
                       {submittingManualLeave
                         ? '반영 중...'
                         : manualSelection === 'FORCE_E'
-                        ? 'E 근무 강제 지정 저장'
-                        : 'NW 근무 강제 지정 저장'}
+                        ? 'E 대근 근무 지정 저장'
+                        : 'NW 대근 근무 지정 저장'}
                     </button>
                   </>
                 ) : !isManualNonApplicable ? (
